@@ -1,0 +1,16 @@
+fastapi==0.165.0
+uvicorn==0.55.0
+pydantic==2.14.4
+requests==2.34.2
+python-dotenv==1.2.4
+openai==3.60.0
+faster-whisper==1.2.1
+edge-tts==7.3.1
+av==18.1.1
+pyaudio==0.2.14
+pyttsx3==2.99
+numpy==2.4.6
+streamlit==1.67.0
+band-client-rest==0.0.57
+# Imported at top level by voice_client.py (shared logger/base handlers)
+elevenlabs==2.80.0

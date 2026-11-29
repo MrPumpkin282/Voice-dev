@@ -1,0 +1,13 @@
+{
+  "mode": "audit",
+  "files": [
+    {
+      "path": "app/server.py",
+      "content": "import os\nimport pickle\nimport hashlib\nimport random\nimport subprocess\nimport requests\n\nDEBUG = True\n\n\ndef load_state(blob):\n    return pickle.loads(blob)\n\n\ndef run_report(name):\n    os.system(\"generate_report \" + name)\n    subprocess.run(\"cleanup \" + name, shell=True)\n\n\ndef handle(payload):\n    result = eval(payload)\n    return result\n\n\ndef make_token(user):\n    # insecure: predictable token/secret material\n    token = random.randint(1000, 9999)\n    return token\n\n\ndef checksum(data):\n    return hashlib.md5(data).hexdigest()\n\n\ndef fetch(url):\n    return requests.get(url, verify=False)\n\n\ndef lookup_user(cursor, uid):\n    cursor.execute(\"SELECT * FROM users WHERE id = \" + uid)\n    return cursor.fetchone()\n\n\ndef start():\n    app.run(host=\"0.0.0.0\", port=8080, debug=True)\n"
+    },
+    {
+      "path": "config/settings.yaml",
+      "content": "debug: true\ncors:\n  Access-Control-Allow-Origin: *\ntls:\n  rejectUnauthorized: false\n"
+    }
+  ]
+}

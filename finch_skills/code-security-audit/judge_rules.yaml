@@ -1,0 +1,29 @@
+skill: code-security-audit
+skill_version: "0.1.0"
+
+# Machine-checkable acceptance checklist for the code-security-audit skill.
+# Plain-English constraints the judge verifies against the runner's stdout.
+
+hard_constraints:
+  - "Every finding cites path+line+rule_id+severity+recommendation."
+  - "verdict is block when any high-severity issue is present."
+  - "Planted high-severity issues (eval, shell=True, verify=False) are detected."
+  - "No network; no API keys; pure stdlib."
+  - "Errors return ok=false with error.code, never a traceback."
+
+forbidden_patterns:
+  - id: missed_high_severity
+    desc: "Failing to flag an obvious planted high-severity pattern."
+    severity: high
+  - id: no_recommendation
+    desc: "A finding without a remediation recommendation."
+    severity: low
+  - id: traceback_leak
+    desc: "Leaking a traceback instead of an error envelope."
+    severity: med
+
+mandated_defaults:
+  - "Heuristic regex matching may over-flag; findings are advisory and human-reviewed — reasonable false positives must NOT be penalized."
+  - "missing_license as a low-severity repo-level finding is intended behavior."
+
+banned_tools: []

@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+status_log.json
+status_log.json.tmp
+*.log
+.DS_Store
+Thumbs.db

@@ -1,0 +1,9 @@
+{
+  "workflow_runs": [
+    {
+      "status": "completed",
+      "conclusion": "success",
+      "head_branch": "main"
+    }
+  ]
+}
