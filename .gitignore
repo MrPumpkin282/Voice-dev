@@ -10,3 +10,9 @@ status_log.json.tmp
 *.log
 .DS_Store
 Thumbs.db
+
+# React / Node
+frontend/node_modules/
+frontend/dist/
+node_modules/
+dist/

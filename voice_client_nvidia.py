@@ -2,16 +2,17 @@ import asyncio
 import io
 import json
 import os
+import queue
 import signal
+import threading
 import av
 import edge_tts
 import numpy as np
 import pyaudio
 import pyttsx3
 import requests
-from dotenv import load_dotenv
-from faster_whisper import WhisperModel
 from openai import OpenAI
+from dotenv import load_dotenv
 from voice_client import (
     handle_get_ci_status,
     handle_run_local_tests,
@@ -350,6 +351,63 @@ def run_turn(llm: OpenAI, model: str, messages: list[dict], user_text: str) -> s
     return "I ran the tools, let me know what you'd like to check next."
 
 
+def _transcribe_via_api(audio_f32: np.ndarray) -> str:
+    """Send float32 PCM audio to the OpenAI-compatible Whisper API and return transcript."""
+    import wave
+    whisper_key = os.getenv("WHISPER_API_KEY") or os.getenv("NVIDIA_API_KEY") or ""
+    whisper_base = (os.getenv("WHISPER_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
+    pcm_i16 = (audio_f32 * 32767).clip(-32768, 32767).astype(np.int16)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(SAMPLE_RATE)
+        wf.writeframes(pcm_i16.tobytes())
+    buf.seek(0)
+    buf.name = "audio.wav"
+    try:
+        resp = requests.post(
+            f"{whisper_base}/audio/transcriptions",
+            headers={"Authorization": f"Bearer {whisper_key}"},
+            files={"file": ("audio.wav", buf, "audio/wav")},
+            data={"model": "whisper-large-v3", "language": "en"},
+            timeout=30,
+        )
+        resp.raise_for_status()
+        return (resp.json().get("text") or "").strip()
+    except Exception as exc:
+        print(f"[STT error] {exc}", flush=True)
+        return ""
+
+
+def _typing_thread(input_queue: "queue.Queue[str | None]", stop_flag: list[bool]) -> None:
+    """Read lines from stdin and push into the shared queue (concurrent with voice)."""
+    print("[Type your message and press Enter, or just speak. Ctrl+C to quit]", flush=True)
+    while not stop_flag[0]:
+        try:
+            line = input("> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            break
+        if line:
+            input_queue.put(line)
+    input_queue.put(None)  # sentinel
+
+
+def _voice_thread(
+    pa: pyaudio.PyAudio,
+    input_queue: "queue.Queue[str | None]",
+    stop_flag: list[bool],
+) -> None:
+    """Record microphone utterances and push transcripts into the shared queue."""
+    while not stop_flag[0]:
+        audio = record_utterance(pa, stop_flag)
+        if audio is None or stop_flag[0]:
+            continue
+        text = _transcribe_via_api(audio)
+        if text and len(text) >= 2:
+            input_queue.put(text)
+
+
 def main() -> None:
     nvidia_key = os.getenv("NVIDIA_API_KEY")
     if not nvidia_key:
@@ -357,24 +415,32 @@ def main() -> None:
     model = os.getenv("NVIDIA_MODEL") or "nvidia/nemotron-3.5-lightning-30b-a3b"
 
     llm = OpenAI(base_url="https://integrate.api.nvidia.com/v1", api_key=nvidia_key)
-    print("Loading local Whisper STT model (tiny.en)...", flush=True)
-    stt = WhisperModel("tiny.en", device="cpu", compute_type="int8")
 
     pa = pyaudio.PyAudio()
     stop_flag = [False]
-    signal.signal(signal.SIGINT, lambda s, f: stop_flag.__setitem__(0, True))
+    input_queue: queue.Queue[str | None] = queue.Queue()
+
+    signal.signal(signal.SIGINT, lambda s, f: (stop_flag.__setitem__(0, True), input_queue.put(None)))
 
     messages: list[dict] = [{"role": "system", "content": SYSTEM_PROMPT}]
-    print("NVIDIA Voice Orchestrator live! Speak into your mic (Ctrl+C to stop)...", flush=True)
+
+    # Concurrent voice + typing threads — speak and type simultaneously
+    t_voice = threading.Thread(target=_voice_thread, args=(pa, input_queue, stop_flag), daemon=True)
+    t_type = threading.Thread(target=_typing_thread, args=(input_queue, stop_flag), daemon=True)
+    t_voice.start()
+    t_type.start()
+
+    print("NVIDIA Voice Orchestrator live! Speak or type (Ctrl+C to stop)...", flush=True)
     speak("Hey, I'm your dev workflow assistant. Ask me to run tests, check CI, or summarize a PR.", pa)
 
     try:
         while not stop_flag[0]:
-            audio = record_utterance(pa, stop_flag)
-            if audio is None or stop_flag[0]:
+            try:
+                text = input_queue.get(timeout=0.5)
+            except queue.Empty:
                 continue
-            segments, _ = stt.transcribe(audio, language="en", vad_filter=True)
-            text = " ".join(seg.text.strip() for seg in segments).strip()
+            if text is None:
+                break
             if not text or len(text) < 2:
                 continue
             print(f"\n[You]: {text}", flush=True)
@@ -384,6 +450,7 @@ def main() -> None:
             reply = run_turn(llm, model, messages, text)
             speak(reply, pa)
     finally:
+        stop_flag[0] = True
         pa.terminate()
 
 

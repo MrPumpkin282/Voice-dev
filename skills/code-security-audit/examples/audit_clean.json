@@ -1,0 +1,13 @@
+{
+  "mode": "audit",
+  "files": [
+    {
+      "path": "app/service.py",
+      "content": "import hashlib\nimport secrets\nimport subprocess\n\n\ndef checksum(data):\n    return hashlib.sha256(data).hexdigest()\n\n\ndef make_token():\n    return secrets.token_hex(16)\n\n\ndef run_report(name):\n    subprocess.run([\"generate_report\", name], check=True)\n\n\ndef lookup_user(cursor, uid):\n    cursor.execute(\"SELECT * FROM users WHERE id = ?\", (uid,))\n    return cursor.fetchone()\n\n\ndef start():\n    app.run(host=\"127.0.0.1\", port=8080)\n"
+    },
+    {
+      "path": "LICENSE",
+      "content": "MIT License\n\nCopyright (c) 2026 FinChip\n"
+    }
+  ]
+}

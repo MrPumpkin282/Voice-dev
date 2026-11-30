@@ -235,6 +235,7 @@ _AUDIT_SKIP_DIRS = {
     ".vscode",
     "coverage",
     "finch_skills",
+    "skills",
 }
 _AUDIT_EXTS = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".yml", ".yaml", ".json"}
 _AUDIT_SKIP_FILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "status_log.json"}
@@ -269,7 +270,7 @@ def _collect_audit_files(repo_path: str, max_files: int = 200, max_bytes: int = 
 
 def _run_finch_code_audit(repo_path: str) -> dict | None:
     """Execute the downloaded Finch code-security-audit skill offline if installed."""
-    skill_script = os.path.join(os.path.dirname(__file__), "finch_skills", "code-security-audit", "code_audit.py")
+    skill_script = os.path.join(os.path.dirname(__file__), "skills", "code-security-audit", "code_audit.py")
     if not os.path.isfile(skill_script) or not os.path.isdir(repo_path):
         return None
     files = _collect_audit_files(repo_path)
