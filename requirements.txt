@@ -7,8 +7,6 @@ openai==3.60.0
 python-multipart==0.0.34
 edge-tts==7.3.1
 av==18.1.1
-pyaudio==0.2.14
-pyttsx3==2.99
 numpy==2.4.6
 band-client-rest==0.0.57
 # voice_client.py ElevenLabs fallback client (shared logger/base handlers)

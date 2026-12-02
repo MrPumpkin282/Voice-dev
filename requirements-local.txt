@@ -1,0 +1,6 @@
+# Cloud-compatible base requirements
+-r requirements.txt
+
+# Local-only: audio I/O for voice_client_nvidia.py
+pyaudio==0.2.14
+pyttsx3==2.99
