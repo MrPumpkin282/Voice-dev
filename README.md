@@ -1,6 +1,6 @@
 # Voice-Controlled Developer Workflow Orchestrator
 
-A hands-free, local-first voice assistant that unifies everyday engineering workflows behind natural speech. Speak plain English to run local tests, inspect GitHub CI and pull requests, execute isolated test runs in an **Agent37** cloud sandbox, hand off alerts to an IDE coding agent in **Band AI**, query Gmail/Calendar/GitHub through **Lyzr AI**, and run offline static security scans + wallet readiness checks with **Finch** — with every tool call streamed atomically to a live **Streamlit** dashboard and spoken back cleanly.
+A hands-free, local-first voice assistant that unifies everyday engineering workflows behind natural speech. Speak plain English to run local tests, inspect GitHub CI and pull requests, execute isolated test runs in an **Agent37** cloud sandbox, hand off alerts to an IDE coding agent in **Band AI**, query Gmail/Calendar/GitHub through **Lyzr AI**, and run offline static security scans + wallet readiness checks with **Finch** — with every tool call streamed atomically to a live **React + FastAPI developer workbench** and spoken back cleanly.
 
 ![NVIDIA Voice Architecture (v3)](./architecture_nvidia.png)
 
@@ -11,29 +11,30 @@ A hands-free, local-first voice assistant that unifies everyday engineering work
 Modern developer workflows span fragmented interfaces: terminals, GitHub PR tabs, cloud test runners, IDE chat panes, inbox/calendar tabs, and security/audit gates. Switching context breaks focus — and hosted all-in-one voice platforms burn metered audio credits quickly.
 
 This project solves both problems with a **decoupled hub-and-spoke architecture**:
-- **Unlimited local speech I/O**: `faster-whisper` runs speech-to-text locally on CPU and `edge-tts` / `pyttsx3` handles speech synthesis with zero per-minute voice fees.
+- **Unlimited cloud speech I/O**: **NVIDIA NVCF Riva `whisper-large-v3`** runs speech-to-text on NVIDIA's infrastructure using your existing `NVIDIA_API_KEY` (no local model weights), and `edge-tts` / `pyttsx3` handles speech synthesis with zero per-minute voice fees.
 - **One intelligent voice router**: **NVIDIA NIM** (`nvidia/nemotron-3.5-lightning-30b-a3b`) selects across 7 developer tools and compresses technical results into short, plain-language spoken replies (never reading raw stack traces or file paths).
-- **Isolated specialist spokes**: Each external capability stays decoupled behind clear boundaries ([tools.py](./tools.py) for local/GitHub work, [server.py](./server.py) for authenticated cloud/CLI spokes, and **AdaL** offline for demo post-production).
+- **Isolated specialist spokes**: Each external capability stays decoupled behind clear boundaries ([tools.py](./tools.py) for local/GitHub work, [server.py](./server.py) for authenticated cloud/CLI spokes, [web_api.py](./web_api.py) for the React workbench, and **AdaL** offline for demo post-production).
 
 ---
 
 ## Architecture Overview
 
-1. **Audio Capture & Local STT** ([voice_client_nvidia.py](./voice_client_nvidia.py)): `pyaudio` samples `0.4s` of ambient noise to set an adaptive RMS threshold (`max(350.0, mean * 2.5)`), records speech (`16kHz`, `1.2s` silence stop, `15s` cap), and transcribes locally on CPU with `faster-whisper` (`tiny.en`, `int8`, `vad_filter=True`).
+1. **Audio Capture & Cloud STT** ([voice_client_nvidia.py](./voice_client_nvidia.py)): `pyaudio` samples `0.4s` of ambient noise to set an adaptive RMS threshold (`max(350.0, mean * 2.5)`), records speech (`16kHz`, `1.2s` silence stop, `15s` cap), and transcribes via **NVIDIA NVCF Riva `whisper-large-v3`** (gRPC, `function-id: b702f636-f60c-4a3d-a6f4-f3568c13bd7d`) using your `NVIDIA_API_KEY`.
 2. **Intent & Tool Routing**: `run_turn()` sends conversation history plus `TOOLS_SCHEMA` (`7` tools) to **NVIDIA NIM** (`https://integrate.api.nvidia.com/v1`, `temperature=0.2`, `max_tokens=512`, up to `5` tool-calling steps per turn).
 3. **Dispatch Layer**:
    - **Local / GitHub Tools** ([tools.py](./tools.py)): `run_local_tests`, `get_ci_status`, and `summarize_pr` execute directly (with `DEMO_OFFLINE=1` fixture fallback via [fixtures/](./fixtures)).
    - **Authenticated FastAPI Bridge** ([server.py](./server.py), port `8000`, `x-bridge-secret` header): Dispatches `run_tests` (**Agent37**), `band_notify` (**Band AI**), `workspace_action` (**Lyzr AI**), and `finch_escalate` (**Finch**).
-4. **Live Observability**: `log_tool_call()` in [voice_client.py](./voice_client.py) scrubs secrets, filters inputs to safe allowlisted keys, caps outputs at `200` chars, and writes atomically via `os.replace` to `status_log.json`. [dashboard.py](./dashboard.py) refreshes every `2` seconds (`http://localhost:8501`) showing the latest `50` calls newest-first.
+   - **React Workbench API** ([web_api.py](./web_api.py), port `8001`): Serves the built Vite + React 19 SPA (`frontend/dist/`) and exposes loopback-guarded `/api/*` endpoints for browser mic capture, chat, log streaming, and direct spoke actions.
+4. **Live Observability**: `log_tool_call()` in [voice_client.py](./voice_client.py) scrubs secrets, filters inputs to safe allowlisted keys, caps outputs at `200` chars, and writes atomically via `os.replace` to `status_log.json`. The React workbench polls `GET /api/logs` every `2` seconds; [dashboard.py](./dashboard.py) (Streamlit) also reads `status_log.json` for a terminal-based view.
 5. **Spoken Synthesis (TTS)**: `edge-tts` (`en-US-AndrewNeural`) streams MP3 audio decoded via PyAV (`av`) to `pyaudio`, with automatic fallback to Windows SAPI5 (`pyttsx3`) when offline.
 
 ---
 
 ## How Every Stack Is Used in This Project
 
-### 1. Local Whisper (`faster-whisper`) + `pyaudio` + `numpy` — Zero-Cost Voice Input
-- **Role**: Replaces cloud metered STT so unlimited spoken commands cost zero credits and never hit SaaS session quotas.
-- **How it works**: `record_utterance()` continuously calibrates ambient mic noise before capturing speech, converts PCM int16 frames to normalized float32 NumPy arrays, and passes them directly into `WhisperModel("tiny.en", device="cpu", compute_type="int8")`.
+### 1. NVIDIA Cloud Whisper (`whisper-large-v3` via NVCF Riva gRPC) + `pyaudio` + `numpy` — Zero-Cost Voice Input
+- **Role**: Replaces cloud metered STT so unlimited spoken commands cost zero credits and never hit SaaS session quotas. Runs on NVIDIA's infrastructure using your existing `NVIDIA_API_KEY` — no heavy Whisper weights on your laptop.
+- **How it works**: `record_utterance()` continuously calibrates ambient mic noise before capturing speech, converts PCM int16 frames to normalized float32 NumPy arrays, and sends raw `LINEAR_PCM` bytes (`16kHz`, mono) to `grpc.nvcf.nvidia.com:443` with SSL, `function-id: b702f636-f60c-4a3d-a6f4-f3568c13bd7d`, and `authorization: Bearer <NVIDIA_API_KEY>` via `nvidia-riva-client` (`riva.client.ASRService.offline_recognize()`).
 
 ### 2. NVIDIA NIM (`openai` SDK) — Orchestration Brain & Spoken Summarizer
 - **Role**: Acts as the central function-calling router (`nvidia/nemotron-3.5-lightning-30b-a3b`, configurable via `NVIDIA_MODEL`).
@@ -80,7 +81,11 @@ This project solves both problems with a **decoupled hub-and-spoke architecture*
 
 ### 11. AdaL (`adalagent.ai`) — Offline Demo Video Post-Production
 - **Role**: Used **strictly offline after recording** — never imported or called by runtime Python code.
-- **How it works**: Takes your recorded screen session (live terminal voice loop + auto-refreshing Streamlit table) together with [architecture_nvidia.png](./architecture_nvidia.png) to edit and export the final ~60-second hackathon showcase video.
+- **How it works**: Takes your recorded screen session (live terminal voice loop + auto-refreshing React workbench) together with [architecture_nvidia.png](./architecture_nvidia.png) to edit and export the final ~60-second hackathon showcase video.
+
+### 12. React 19 + Vite + FastAPI (`frontend/` + [web_api.py](./web_api.py)) — Developer Workbench
+- **Role**: Replaces the earlier Streamlit viewer with a full single-page developer cockpit served directly by FastAPI (`GET /` → `frontend/dist/index.html`, `/assets/*`) alongside loopback-guarded `/api/*` endpoints.
+- **How it works**: Combines a calm WebAudio 16kHz PCM WAV voice stage (`POST /api/voice-turn` → Cloud Whisper v3 → `run_turn()` + `/api/tts`), live `status_log.json` polling (`GET /api/logs` every `2` seconds with spoke filtering), a `Ctrl+K` command palette, structured Finch static audit cards (`POST /api/finch-audit`), multi-repo profile discovery (`GET /api/repos`), and direct action dispatchers (`POST /api/direct/*`). The SPA is built with `npm run build` in `frontend/` and served statically — no separate Node process needed at runtime.
 
 ### Legacy Reference (`voice_client.py`)
 - [voice_client.py](./voice_client.py) originally hosted the ElevenLabs Conversational AI front door before the project migrated to the local Whisper + NVIDIA NIM + `edge-tts` stack to eliminate ElevenLabs monthly credit limits. Today it remains imported by [voice_client_nvidia.py](./voice_client_nvidia.py) for shared secret-scrubbing `log_tool_call()` and local/GitHub tool handlers, while its ElevenLabs startup code stays isolated under `if __name__ == "__main__":`.
@@ -96,7 +101,7 @@ A single hands-free debugging & release check across all spokes looks like this:
 3. *"Run a code security audit on my project."* → `finch_escalate` runs Finch's local `code_audit.py` across repository files, catches issues (`block`: e.g., disabled TLS verification / `eval`), checks `finch status`, and states that paid escalation stays manual.
 4. *"Tell my Band room the security audit found two high issues."* → `band_notify` `@mention`s your coding agent inside the shared Band room to pick up the fix.
 5. *"Check my urgent unread emails and calendar events today using Lyzr."* → `workspace_action` runs `DevFlow Coordinator` via Lyzr SuperFlow across Gmail and Google Calendar and speaks back blockers/schedule.
-6. Every call appears within 2 seconds in **Streamlit** ([dashboard.py](./dashboard.py)), and screen recordings + [architecture_nvidia.png](./architecture_nvidia.png) are compiled into the demo video in **AdaL**.
+6. Every call appears within 2 seconds in the **React Workbench** ([web_api.py](./web_api.py) at `http://localhost:8001`) and **Streamlit** ([dashboard.py](./dashboard.py)), and screen recordings + [architecture_nvidia.png](./architecture_nvidia.png) are compiled into the demo video in **AdaL**.
 
 ---
 
@@ -105,13 +110,18 @@ A single hands-free debugging & release check across all spokes looks like this:
 | Layer | Packages / Tools | Notes |
 | :--- | :--- | :--- |
 | **Runtime** | Python `3.11.9` | Tested on Windows 11 (`venv`) |
-| **Voice I/O** | `faster-whisper==1.2.1`, `pyaudio==0.2.14`, `numpy==2.4.6`, `edge-tts==7.3.1`, `av==18.1.1`, `pyttsx3==2.99` | CPU Whisper + Edge neural TTS + SAPI5 fallback |
-| **LLM Client** | `openai==3.60.0` | Points `base_url` to NVIDIA NIM |
-| **Bridge & HTTP** | `fastapi==0.165.0`, `uvicorn==0.55.0`, `pydantic==2.14.4`, `requests==2.34.2`, `python-dotenv==1.2.4` | Authenticated `/tools/*` endpoints |
-| **UI** | `streamlit==1.67.0` | Auto-refresh (`2s`) status table |
-| **Collaboration** | `band-client-rest==0.0.57` | Band AI room messaging (`band_rest.AsyncRestClient`) |
-| **Finch** | `@finchtech/cli` `0.7.2` + `code-security-audit` `0.1.0` | Local CLI (`finch status`) + stdlib SAST-lite skill |
-| **Legacy** | `elevenlabs==2.80.0` | Deprecated `voice_client.py` `__main__` mode only |
+| **Cloud STT** | NVIDIA NVCF Riva `whisper-large-v3` (`nvidia-riva-client==2.28.0`), `pyaudio==0.2.14`, `numpy==2.4.6` | Uses your `NVIDIA_API_KEY` over gRPC (`grpc.nvcf.nvidia.com:443`); no local model weights |
+| **LLM Tool Router** | NVIDIA NIM (`nvidia/nemotron-3.5-lightning-30b-a3b`) via `openai==3.60.0` | Standard OpenAI SDK drop-in compatibility with strong function calling latency |
+| **TTS Engine** | `edge-tts==7.3.1` + `av==18.1.1` + `pyttsx3==2.99` fallback | Free high-clarity neural voice (`en-US-AndrewNeural`) when online; deterministic OS-level SAPI5 if offline |
+| **Bridge & API** | `fastapi==0.165.0`, `uvicorn==0.55.0`, `pydantic==2.14.4`, `requests==2.34.2`, `python-dotenv==1.2.4` | Serves authenticated `/tools/*` bridge + loopback-guarded `/api/*` UI endpoints + static React assets |
+| **Web Workbench** | React `19` + Vite `6` (`frontend/`) + `status_log.json` | Calm monochrome developer cockpit: live `2s` log polling, browser mic capture, `Ctrl+K` actions, direct spoke tabs |
+| **Legacy UI** | `streamlit==1.67.0` | Auto-refresh (`2s`) status table (Terminal 2 fallback) |
+| **Cloud Sandbox** | Agent37 REST API (`/v1/instances/{id}/exec`) | Persistent isolated Linux container VM with auto-sleep (`Node v24` / `/home/node/repo`) |
+| **Agent Collaboration** | Band AI (`band-client-rest==0.0.57`) | Structured agent-to-agent room `@mentions` wake IDE coding agents in shared rooms |
+| **Workspace Agent** | Lyzr AI (`DevFlow Coordinator` on Gemini 3.5 Flash + SuperFlow) | Encapsulates GitHub, Gmail, Google Calendar OAuth + tool reasoning behind one managed webhook |
+| **Security & Esc.** | Finch (`@finchtech/cli` `0.7.2`) + MIT `code-security-audit` (`0.1.0`) | Zero-dependency offline regex scanner + wallet session readiness; financial transactions stay manual |
+| **Video Production** | AdaL (`adalagent.ai`) *(offline)* | Decouples hackathon presentation editing from runtime code |
+| **Legacy Voice** | `elevenlabs==2.80.0` | Deprecated `voice_client.py` `__main__` mode only |
 
 ---
 
@@ -123,13 +133,23 @@ A single hands-free debugging & release check across all spokes looks like this:
 ├── .env.example                        # Safe environment template with placeholders
 ├── .gitignore                          # Excludes .env*, venv/, __pycache__/, *.pyc, .pytest_cache/, status_log*
 ├── architecture_nvidia.png             # System architecture diagram (used in README & AdaL video)
-├── dashboard.py                        # Streamlit live status viewer reading status_log.json
+├── dashboard.py                        # Streamlit live status viewer reading status_log.json (legacy UI)
 ├── requirements.txt                    # Pinned Python dependencies for venv setup
 ├── server.py                           # FastAPI authenticated bridge server (/health, /tools/*)
 ├── status_log.json                     # Atomic JSON audit log of tool executions (gitignored)
 ├── tools.py                            # Local test runner, GitHub CI/PR helpers, DEMO_OFFLINE fixtures
 ├── voice_client.py                     # Shared secret-scrubbing logger, base handlers, legacy ElevenLabs main
-├── voice_client_nvidia.py              # Main voice loop: Whisper STT + NVIDIA NIM + 7 tools + TTS
+├── voice_client_nvidia.py              # Main voice loop: Cloud Whisper STT + NVIDIA NIM + 7 tools + TTS
+├── web_api.py                          # FastAPI React workbench API (/api/*, serves frontend/dist/)
+├── frontend/                           # React 19 + Vite 6 developer workbench (source)
+│   ├── src/
+│   │   ├── components/                 # VoiceStage, VoiceOrb, Transcript, CommandBar, etc.
+│   │   ├── hooks/                      # useOrchestrator, useOrbMotion
+│   │   ├── lib/orchestrator.js         # Central WebSocket/HTTP bridge to web_api.py
+│   │   ├── App.jsx, main.jsx, index.css
+│   ├── public/logos/                   # Brand assets (NVIDIA, Lyzr, GitHub, Finch, Band, Agent37)
+│   ├── package.json, vite.config.js
+│   └── dist/                           # Built SPA (served by web_api.py at GET /)
 ├── finch_skills/
 │   └── code-security-audit/            # Audited Finch MIT skill (offline stdlib SAST-lite scanner)
 │       ├── code_audit.py               # Offline regex scanner emitting pass / review / block verdicts
@@ -140,9 +160,21 @@ A single hands-free debugging & release check across all spokes looks like this:
 │       ├── README.md                   # Upstream skill usage notes
 │       ├── LICENSE                     # MIT License
 │       └── examples/                   # audit.json & audit_clean.json fixtures
+├── skills/
+│   └── code-security-audit/            # Mirror of finch_skills/ for local development
+│       ├── code_audit.py
+│       ├── SKILL.md
+│       ├── skill.json
+│       ├── judge_rules.yaml
+│       ├── requirements.txt
+│       ├── README.md
+│       ├── LICENSE
+│       ├── examples/
+│       └── .gitignore
 └── fixtures/
     ├── ci_status.json                  # Captured GitHub Actions workflow runs response for DEMO_OFFLINE=1
-    └── pr_1.json                       # Captured GitHub PR #1 metadata response for DEMO_OFFLINE=1
+    ├── pr_1.json                       # Captured GitHub PR #1 metadata response for DEMO_OFFLINE=1
+    └── public_repos.json               # Cached GitHub user repos for offline list_repos()
 ```
 
 ---
@@ -187,11 +219,17 @@ NVIDIA_API_KEY=nvapi-...
 # Optional override (defaults to nvidia/nemotron-3.5-lightning-30b-a3b)
 # NVIDIA_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b
 
+# --- Cloud Whisper STT (NVCF Riva / Groq-compatible) ---
+# Uses NVIDIA_API_KEY by default for NVCF Riva; set WHISPER_API_KEY for a different OpenAI-compatible endpoint
+WHISPER_API_KEY=sk-...
+# WHISPER_BASE_URL=https://api.openai.com/v1
+
 # --- Local Test Runner & GitHub ---
 TEST_REPO_PATH=D:\your-target-repo
 TEST_COMMAND=node --test
 GITHUB_TOKEN=github_pat_...
 GITHUB_REPO=owner/repo
+GITHUB_USERNAME=your-github-username
 
 # --- Local FastAPI Bridge ---
 BRIDGE_URL=http://127.0.0.1:8000
@@ -220,13 +258,40 @@ FINCH_CHAIN_ID=56
 # --- Demo Backup Mode ---
 # Keep 0 for live GitHub API; set 1 for offline fixture replay
 DEMO_OFFLINE=0
+
+# --- Web API (React Workbench) ---
+# Set 1 to allow /api/* from non-loopback origins (staging only)
+# ALLOW_EXTERNAL_API=0
 ```
 
 ---
 
 ## Running & Demo Launch
 
-### Interactive 3-Terminal Launch
+### Interactive 4-Terminal Launch (Recommended: React Workbench)
+Open **4 terminals** in the project root and activate the venv in each:
+
+1. **Terminal 1 — FastAPI Bridge Server** (port `8000`)
+   ```powershell
+   uvicorn server:app --host 127.0.0.1 --port 8000
+   ```
+2. **Terminal 2 — React Workbench API + SPA** (port `8001`, serves `frontend/dist/`)
+   ```powershell
+   uvicorn web_api:app --host 127.0.0.1 --port 8001
+   ```
+   Open `http://localhost:8001` — the full developer cockpit with browser mic, live log feed, Finch audit cards, repo picker, and `Ctrl+K` command palette.
+3. **Terminal 3 — Streamlit Legacy Dashboard** (`http://localhost:8501`, optional)
+   ```powershell
+   streamlit run dashboard.py
+   ```
+4. **Terminal 4 — NVIDIA Voice Client**
+   ```powershell
+   python voice_client_nvidia.py
+   ```
+
+*(Optional Terminal 5: `ngrok http 8000` if exposing external webhook traffic to the bridge.)*
+
+### 3-Terminal Launch (Streamlit Only — Legacy)
 Open **3 PowerShell terminals** in the project root and run `.\venv\Scripts\Activate.ps1` in each:
 
 1. **Terminal 1 — FastAPI Bridge Server**
@@ -269,6 +334,26 @@ All `/tools/*` endpoints enforce `x-bridge-secret: <BRIDGE_SECRET>` (`HTTP 401` 
 | `POST /tools/band-notify` | `{"message": "...", "room_id": null}` | `{"status": "sent" \| "error", "summary": "..."}` |
 | `POST /tools/lyzr-workspace` | `{"instruction": "..."}` | `{"status": "ok" \| "error", "summary": "..."}` |
 | `POST /tools/finch-escalate` | `{"target_summary": "..."}` | `{"status": "block" \| "review" \| "pass" \| "staged" \| "error", "summary": "..."}` |
+
+---
+
+## Web API Reference ([web_api.py](./web_api.py))
+
+All `/api/*` endpoints are loopback-guarded (only `127.0.0.1` / `::1` may call them unless `ALLOW_EXTERNAL_API=1` is set in `.env`). The React SPA is served at `GET /` (and `GET /*` for client-side routing).
+
+| Endpoint | Method | Request Body | Response | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `/api/status` | GET | — | `{"server": "ok", "finch": "...", "repos_cached": true}` | Health + Finch CLI status + fixture cache flag |
+| `/api/logs` | GET | — | `{"entries": [...]}` | Latest 50 `status_log.json` entries |
+| `/api/repos` | GET | — | `{"summary": "..."}` | List cached or live GitHub repos |
+| `/api/chat` | POST | `{"message": "...", "history": [...]}` | `{"reply": "..."}` | Full NIM tool-calling turn (text in, text out) |
+| `/api/voice-turn` | POST | `multipart/form-data` `audio` (WAV) | `{"transcript": "...", "reply": "..."}` | Browser mic → Whisper → NIM → reply |
+| `/api/tts` | POST | `{"text": "..."}` | `audio/mpeg` stream | `edge-tts` synthesis (`en-US-AndrewNeural`) |
+| `/api/finch-audit` | POST | — | `{verdict, files_scanned, high, medium, low, findings, finch_session}` | Runs offline `code_audit.py` + `finch status` |
+| `/api/direct/list-repos` | POST | — | `{"summary": "..."}` | Direct `tools.list_repos()` |
+| `/api/direct/inspect-repo` | POST | `{"params": {"repo_name": "..."}}` | `{"summary": "..."}` | Direct `tools.inspect_repo()` |
+| `/api/direct/ci-status` | POST | `{"params": {"repo": "..."}}` | `{"summary": "..."}` | Direct `tools.get_ci_status()` |
+| `/api/direct/summarize-pr` | POST | `{"params": {"pr_number": 1, "repo": "..."}}` | `{"summary": "..."}` | Direct `tools.summarize_pr()` |
 
 ---
 

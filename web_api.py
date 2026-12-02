@@ -193,16 +193,14 @@ async def api_tts(request: Request, x_forwarded_for: str | None = Header(default
     if not text:
         raise HTTPException(400, "text required")
 
-    import edge_tts, asyncio
+    import edge_tts
     buf = bytearray()
 
-    async def _synth():
-        comm = edge_tts.Communicate(text, voice="en-US-AndrewNeural")
-        async for chunk in comm.stream():
-            if chunk["type"] == "audio":
-                buf.extend(chunk["data"])
+    comm = edge_tts.Communicate(text, voice="en-US-AndrewNeural")
+    async for chunk in comm.stream():
+        if chunk["type"] == "audio":
+            buf.extend(chunk["data"])
 
-    asyncio.run(_synth())
     return StreamingResponse(io.BytesIO(bytes(buf)), media_type="audio/mpeg")
 
 
